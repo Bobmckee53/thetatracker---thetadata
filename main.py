@@ -63,7 +63,11 @@ _client = None
 _client_lock = threading.Lock()
 
 
-def client():
+_relogins = {"count": 0, "last": None, "lastError": None}
+RELOGIN_COOLDOWN_S = 20
+
+
+def _raw_client():
     global _client
     if _client is not None:
         return _client
@@ -84,6 +88,65 @@ def client():
             raise HTTPException(502, "ThetaData authentication failed: %s" % e)
         log.info("ThetaData client authenticated (feed=%s)", FEED)
     return _client
+
+
+def _is_session_error(e) -> bool:
+    """ThetaData allows one live session per account. When another login takes it (a Theta Terminal
+    on a desktop, a second copy of this service during a redeploy, ThetaData's own reset), every call
+    on the old client fails with UNAUTHENTICATED / 'Invalid session ID' for good (29 Nov 2026)."""
+    s = str(e)
+    return "UNAUTHENTICATED" in s or "Invalid session" in s
+
+
+def _relogin(stale):
+    """Drop the dead client and log in again, once per failure. A client another thread has already
+    replaced is left alone, and re-logins are spaced RELOGIN_COOLDOWN_S apart so two services sharing
+    the account cannot knock each other off in a loop."""
+    global _client
+    with _client_lock:
+        if _client is not stale:
+            return
+        now = datetime.datetime.now(PACIFIC)
+        last = _relogins["last"]
+        if last is not None and (now - last).total_seconds() < RELOGIN_COOLDOWN_S:
+            raise HTTPException(503, "ThetaData session was taken by another login; retrying shortly.")
+        _client = None
+        _relogins["count"] += 1
+        _relogins["last"] = now
+    log.warning("ThetaData session ended; logging in again (re-login #%d)", _relogins["count"])
+
+
+class _Reconnecting:
+    """Stands in for the ThetaClient. Each method call runs on the current client; if ThetaData says
+    the session is no longer valid, the client is rebuilt and the call is made once more."""
+
+    def __getattr__(self, name):
+        attr = getattr(_raw_client(), name)
+        if not callable(attr):
+            return attr
+
+        def call(*a, **k):
+            c = _raw_client()
+            try:
+                return getattr(c, name)(*a, **k)
+            except HTTPException:
+                raise
+            except Exception as e:
+                if not _is_session_error(e):
+                    raise
+                _relogins["lastError"] = str(e)[:300]
+                _relogin(c)
+                return getattr(_raw_client(), name)(*a, **k)
+
+        call.__name__ = name
+        return call
+
+
+_proxy = _Reconnecting()
+
+
+def client():
+    return _proxy
 
 
 def require_key(x_ttp_key: Optional[str]):
@@ -202,6 +265,9 @@ def health(x_ttp_key: Optional[str] = Header(None, alias="X-TTP-Key")):
         "sharedSecretSet": bool(SHARED_SECRET),
         "checkedAt": datetime.datetime.now(PACIFIC).isoformat(),
         "feed": FEED,
+        "relogins": {"count": _relogins["count"],
+                     "last": _relogins["last"].isoformat() if _relogins["last"] else None,
+                     "lastError": _relogins["lastError"]},
     }
     try:
         c = client()
