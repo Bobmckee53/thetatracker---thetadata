@@ -624,7 +624,12 @@ def _history_delay():
         return 0
 HISTORY_DELAY_MIN = _history_delay()
 NY = ZoneInfo("America/New_York")
-HIST_TF = {"5m": {"interval": "5m", "step": 300, "lookback_days": 8, "sessions": 5},
+# 26 Dec 2026 (Bob: day traders need live short time frames): 1m, 15m and 30m added. The journal builds 2m and 3m
+# from 1m and 4h from 1h. ThetaData's index_history_ohlc takes these interval names as they are.
+HIST_TF = {"1m": {"interval": "1m", "step": 60, "lookback_days": 8, "sessions": 5},
+           "5m": {"interval": "5m", "step": 300, "lookback_days": 8, "sessions": 5},
+           "15m": {"interval": "15m", "step": 900, "lookback_days": 36, "sessions": 22},
+           "30m": {"interval": "30m", "step": 1800, "lookback_days": 70, "sessions": 44},
            "1h": {"interval": "1h", "step": 3600, "lookback_days": 36, "sessions": 22},
            "d":  {"interval": None, "step": 86400, "lookback_days": 770, "sessions": None}}
 OHLC_FIELDS = ("open", "high", "low", "close")
@@ -788,13 +793,13 @@ HIST_CACHE_S = 30
 def history(symbol: str,
             tf: str = Query("d"),
             x_ttp_key: Optional[str] = Header(None, alias="X-TTP-Key")):
-    """Index candles for a chart. tf is 5m, 1h or d. Only completed bars are returned, less the newest
+    """Index candles for a chart. tf is 1m, 5m, 15m, 30m, 1h or d. Only completed bars are returned, less the newest
     HISTORY_DELAY_MINUTES (default 0) — see the note above. Every response says which feed and which cutoff."""
     require_key(x_ttp_key)
     sym = symbol.strip().upper()
     cfg = HIST_TF.get(tf.strip().lower())
     if not cfg:
-        raise HTTPException(400, "tf must be one of 5m, 1h, d.")
+        raise HTTPException(400, "tf must be one of 1m, 5m, 15m, 30m, 1h, d.")
     if sym not in ("SPX", "XSP", "VIX", "NDX", "RUT"):
         raise HTTPException(400, "History is available for SPX, XSP, VIX, NDX and RUT.")
     key = (sym, tf.strip().lower())
