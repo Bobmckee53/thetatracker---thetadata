@@ -641,6 +641,23 @@ _hist_max_days = {}
 HIST_MAX_CALLS = 40
 
 
+def hist_no_data(e):
+    """True when ThetaData's error only says the range holds no bars (a weekend, a holiday, today before the open).
+    That is an empty answer, not a failure. 27 Dec 2026: the daily branch asked for TODAY's 5m bars on a Saturday,
+    ThetaData answered "No data found for: index_history_ohlc(SPX,2026-12-26,...)" and the whole daily history failed."""
+    return "no data found" in str(e).lower()
+
+
+def hist_or_empty(call, *args):
+    """call(*args), or [] when ThetaData says there is no data in that range. Any other error is raised as it is."""
+    try:
+        return call(*args)
+    except Exception as e:
+        if hist_no_data(e):
+            return []
+        raise
+
+
 def hist_chunked(name, call, start, end):
     """call(start, end) -> rows. Fetches [start, end]; if ThetaData refuses the range as too long, learns
     the limit it names, and fetches the range in pieces a little under that limit. Later calls for the same
@@ -651,6 +668,8 @@ def hist_chunked(name, call, start, end):
         try:
             return call(start, end)
         except Exception as e:
+            if hist_no_data(e):
+                return []
             m = re.search(r"max\s+(\d+)\s+days", str(e), re.I)
             if not m:
                 raise
@@ -661,7 +680,7 @@ def hist_chunked(name, call, start, end):
     rows, s = [], start
     while s <= end:
         t = min(end, s + datetime.timedelta(days=limit - 1))
-        rows.extend(call(s, t))
+        rows.extend(hist_or_empty(call, s, t))
         s = t + datetime.timedelta(days=1)
     return rows
 
@@ -821,7 +840,7 @@ def history(symbol: str,
             eod = hist_chunked("index_history_eod",
                                lambda a, b: rows_of(c.index_history_eod(sym, a, b)),
                                today - datetime.timedelta(days=cfg["lookback_days"]), today)
-            tdf = rows_of(c.index_history_ohlc(sym, today, today, interval="5m"))
+            tdf = hist_or_empty(lambda: rows_of(c.index_history_ohlc(sym, today, today, interval="5m")))   # none on a weekend, a holiday or before the open
             rows = eod
             bars = hist_daily(eod, hist_intraday(tdf, 300, now_epoch, HISTORY_DELAY_MIN), now_epoch)
     except HTTPException:
